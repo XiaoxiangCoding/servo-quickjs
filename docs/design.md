@@ -167,10 +167,23 @@ The cost is memory: values stay alive until the end of the task. A build with `Q
   `InstantiateModuleStencil` reads it in the current realm with a [[ScriptOrModule]] record, so
   `import.meta` and module privates survive the round trip; instantiating a stencil with the entry
   point of the other kind throws a TypeError.
+- `DecodeStencil` and `DecodeStencil1` decode the bytes `JS_WriteObject` wrote for a script or a
+  module and copy them, so the stencil does not borrow the caller's buffer. A temporary QuickJS
+  runtime validates the bytes with `JS_ReadObject` and reads the kind from the root tag; foreign,
+  corrupt or version-mismatched input returns `Failure_BadDecode` and leaves `stencilOut` null.
+  A decoded stencil has no source text. With an active debugger it is instantiated directly from
+  bytecode, so it has QuickJS's positions rather than SpiderMonkey's source positions and
+  sourceURL.
+- QuickJS compiles every function eagerly, so `StartCollectingDelazifications`,
+  `StartCollectingDelazifications1`, `FinishCollectingDelazifications` and
+  `FinishCollectingDelazifications1` only model SpiderMonkey's state machine. Start records the
+  caller's stencil, a second Start reports `AlreadyStarted`, and Finish returns that same stencil
+  with a transferred reference; Finish without Start throws a plain `Error`. No delazifications
+  are collected or added, and there is no asm.js support.
 - **Not implemented** (Servo does not call them): the `FrontendContext` forms of
-  `CompileGlobalScriptToStencil` (`CompileGlobalScriptToStencil2` and `...3`), transcoding stencils
-  (`DecodeStencil`), collecting delazifications, and reading a frontend context's errors and
-  warnings (`GetFrontendErrorReport`, `HadFrontendOverRecursed`, `HadFrontendOutOfMemory`,
+  `CompileGlobalScriptToStencil` (`CompileGlobalScriptToStencil2` and `...3`),
+  `AbortCollectingDelazifications`, and reading a frontend context's errors and warnings
+  (`GetFrontendErrorReport`, `HadFrontendOverRecursed`, `HadFrontendOutOfMemory`,
   `ClearFrontendErrors` and the warning accessors).
 
 ## Strings

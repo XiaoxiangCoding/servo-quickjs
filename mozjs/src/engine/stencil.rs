@@ -12,15 +12,17 @@
 //! `ConvertFrontendErrorsToRuntimeErrors` compiles it again in the caller's runtime, which throws
 //! the error a compilation there would have thrown.
 
-use std::ffi::{CStr, CString, c_char, c_void};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::ffi::{c_char, c_void, CStr, CString};
 use std::ptr;
-use std::sync::atomic::{AtomicUsize, Ordering, fence};
+use std::sync::atomic::{fence, AtomicUsize, Ordering};
 
 use servo_quickjs as q;
 
-use super::Cx;
-use super::eval::{CompileOptions, eval, options, source_buffer};
+use super::eval::{eval, options, source_buffer, CompileOptions};
 use super::exception::throw_error;
+use super::Cx;
 use crate::sys::jsapi as root;
 
 /// The kind of code a stencil holds, so that instantiating it with the matching entry point
@@ -37,9 +39,10 @@ struct Stencil {
     bytecode: Box<[u8]>,
     kind: StencilKind,
     muted_errors: bool,
-    /// What debuggers are told about the script when it is instantiated.
+    /// What debuggers are told about the script when it is instantiated. A decoded stencil has
+    /// no source text, so it is instantiated directly from bytecode.
     #[cfg(qjs_debugger)]
-    source: ScriptSource,
+    source: Option<ScriptSource>,
 }
 
 #[cfg(qjs_debugger)]
@@ -48,6 +51,18 @@ struct ScriptSource {
     lineno: u32,
     text: Box<[u8]>,
     introduction_type: Option<&'static CStr>,
+}
+
+/// The stencil whose delazifications a script or a module is collecting. QuickJS has no lazy
+/// compilation, so this relates the caller's stencil to the script without adding delazifications.
+struct DelazificationCollection {
+    stencil: *mut root::JS::Stencil,
+}
+
+thread_local! {
+    /// Keyed by the `JSScript` or module record whose source is collecting delazifications.
+    static DELAZIFICATIONS: RefCell<HashMap<usize, DelazificationCollection>> =
+        RefCell::new(HashMap::new());
 }
 
 /// What a `JS::FrontendContext*` points to.
@@ -147,7 +162,9 @@ unsafe fn compile_utf8_to_stencil(
     units: *const u8,
     len: usize,
     kind: StencilKind,
+    #[cfg_attr(not(qjs_debugger), allow(unused_variables))]
     text: *const u8,
+    #[cfg_attr(not(qjs_debugger), allow(unused_variables))]
     text_len: usize,
 ) -> *mut root::JS::Stencil {
     let fc = &mut *(fc as *mut FrontendContext);
@@ -161,14 +178,14 @@ unsafe fn compile_utf8_to_stencil(
             kind,
             muted_errors: options.base._base.mutedErrors_,
             #[cfg(qjs_debugger)]
-            source: ScriptSource {
+            source: Some(ScriptSource {
                 url: options.filename.clone(),
                 lineno: options.base.lineno,
                 text: slice_or_empty(text, text_len).into(),
                 // Introduction types are static strings.
                 introduction_type: (!options.base._base.introductionType.is_null())
                     .then(|| CStr::from_ptr(options.base._base.introductionType)),
-            },
+            }),
         })) as *mut root::JS::Stencil,
         Err(error) => {
             fc.failed = Some(FailedCompilation {
@@ -441,6 +458,207 @@ unsafe fn to_string(ctx: *mut q::JSContext, value: q::JSValue) -> Option<String>
     Some(string)
 }
 
+/// What `DecodeStencil` decodes: the bytes that `JS_WriteObject` wrote for a script or module.
+/// QJS's bytecode is accepted directly, and the kind is read from its root tag.
+pub(crate) unsafe fn DecodeStencil(
+    cx: *mut root::JSContext,
+    options: *const root::JS::ReadOnlyDecodeOptions,
+    range: *const root::JS::TranscodeRange,
+    stencilOut: *mut *mut root::JS::Stencil,
+) -> root::JS::TranscodeResult {
+    let _ = (cx, options);
+    decode_stencil(range, stencilOut)
+}
+
+pub(crate) unsafe fn DecodeStencil1(
+    fc: *mut root::JS::FrontendContext,
+    options: *const root::JS::ReadOnlyDecodeOptions,
+    range: *const root::JS::TranscodeRange,
+    stencilOut: *mut *mut root::JS::Stencil,
+) -> root::JS::TranscodeResult {
+    let _ = (fc, options);
+    decode_stencil(range, stencilOut)
+}
+
+/// Copies and validates a QuickJS bytecode buffer. The copy means a stencil never depends on the
+/// caller's buffer, even when `ReadOnlyDecodeOptions::borrowBuffer` is set.
+unsafe fn decode_stencil(
+    range: *const root::JS::TranscodeRange,
+    stencilOut: *mut *mut root::JS::Stencil,
+) -> root::JS::TranscodeResult {
+    if !stencilOut.is_null() {
+        *stencilOut = ptr::null_mut();
+    }
+    if range.is_null() || stencilOut.is_null() {
+        return root::JS::TranscodeResult::Failure_BadDecode;
+    }
+    let range = &*range;
+    let start = range.mStart.mPtr as usize;
+    let end = range.mEnd.mPtr as usize;
+    let len = match (range.mStart.mPtr.is_null(), range.mEnd.mPtr.is_null()) {
+        // An empty range may have null ends, but a non-empty range needs both.
+        (true, true) => 0,
+        (true, false) | (false, true) => return root::JS::TranscodeResult::Failure_BadDecode,
+        (false, false) if end >= start => end - start,
+        (false, false) => return root::JS::TranscodeResult::Failure_BadDecode,
+    };
+    let bytes = if len == 0 {
+        &[][..]
+    } else {
+        std::slice::from_raw_parts(range.mStart.mPtr as *const u8, len)
+    };
+    match decode_bytecode(bytes) {
+        Some(kind) => {
+            *stencilOut = Box::into_raw(Box::new(Stencil {
+                refs: AtomicUsize::new(1),
+                bytecode: bytes.into(),
+                kind,
+                muted_errors: false,
+                #[cfg(qjs_debugger)]
+                source: None,
+            })) as *mut root::JS::Stencil;
+            root::JS::TranscodeResult::Ok
+        }
+        None => root::JS::TranscodeResult::Failure_BadDecode,
+    }
+}
+
+/// Reads `bytes` in a temporary runtime to validate them, and returns the kind of code they
+/// hold. `JS_ReadObject` reports neither an exception nor the root tag without a runtime, and
+/// reading also rejects bytecode from a different QuickJS version.
+unsafe fn decode_bytecode(bytes: &[u8]) -> Option<StencilKind> {
+    let rt = q::JS_NewRuntime();
+    if rt.is_null() {
+        return None;
+    }
+    let ctx = q::JS_NewContext(rt);
+    let kind = if ctx.is_null() {
+        None
+    } else {
+        let value = q::JS_ReadObject(
+            ctx,
+            bytes.as_ptr(),
+            bytes.len(),
+            q::JS_READ_OBJ_BYTECODE as i32,
+        );
+        let kind = match value.tag() {
+            q::JS_TAG_FUNCTION_BYTECODE => Some(StencilKind::GlobalScript),
+            q::JS_TAG_MODULE => Some(StencilKind::Module),
+            _ => None,
+        };
+        if q::JS_IsException(value) != 0 {
+            q::JS_FreeValue(ctx, q::JS_GetException(ctx));
+        } else {
+            q::JS_FreeValue(ctx, value);
+        }
+        q::JS_FreeContext(ctx);
+        kind
+    };
+    q::JS_FreeRuntime(rt);
+    kind
+}
+
+/// Relates `key` to `stencil`, as SM's ScriptSourceObject does while collecting delazifications.
+/// QuickJS eagerly compiles every function, so there are no delazifications to add; the state
+/// exists for the API contract that Finish returns the stencil Start was given.
+unsafe fn start_collecting(
+    key: usize,
+    stencil: *mut root::JS::Stencil,
+    result: *mut root::JS::CollectDelazificationsResult,
+) {
+    if stencil.is_null() {
+        if !result.is_null() {
+            *result = root::JS::CollectDelazificationsResult::NotSupported;
+        }
+        return;
+    }
+    let already = DELAZIFICATIONS.with(|collections| {
+        let mut collections = collections.borrow_mut();
+        if collections.contains_key(&key) {
+            true
+        } else {
+            StencilAddRef(stencil);
+            collections.insert(key, DelazificationCollection { stencil });
+            false
+        }
+    });
+    if !result.is_null() {
+        *result = if already {
+            root::JS::CollectDelazificationsResult::AlreadyStarted
+        } else {
+            root::JS::CollectDelazificationsResult::NewlyStarted
+        };
+    }
+}
+
+unsafe fn finish_collecting(
+    cx: *mut root::JSContext,
+    key: usize,
+    stencilOut: *mut *mut root::JS::Stencil,
+) -> bool {
+    if !stencilOut.is_null() {
+        *stencilOut = ptr::null_mut();
+    }
+    let collection = DELAZIFICATIONS.with(|collections| collections.borrow_mut().remove(&key));
+    match collection {
+        Some(collection) => {
+            if !stencilOut.is_null() {
+                // Transfer the reference taken by Start.
+                *stencilOut = collection.stencil;
+            } else {
+                StencilRelease(collection.stencil);
+            }
+            true
+        }
+        None => {
+            if !cx.is_null() {
+                throw_error(
+                    cx,
+                    root::JSExnType::JSEXN_ERR,
+                    c"Not collecting delazifications",
+                );
+            }
+            false
+        }
+    }
+}
+
+pub(crate) unsafe fn StartCollectingDelazifications(
+    _cx: *mut root::JSContext,
+    script: root::JS::Handle<*mut root::JSScript>,
+    stencil: *mut root::JS::Stencil,
+    result: *mut root::JS::CollectDelazificationsResult,
+) -> bool {
+    start_collecting((*script.ptr) as usize, stencil, result);
+    true
+}
+
+pub(crate) unsafe fn StartCollectingDelazifications1(
+    _cx: *mut root::JSContext,
+    module: root::JS::Handle<*mut root::JSObject>,
+    stencil: *mut root::JS::Stencil,
+    result: *mut root::JS::CollectDelazificationsResult,
+) -> bool {
+    start_collecting((*module.ptr) as usize, stencil, result);
+    true
+}
+
+pub(crate) unsafe fn FinishCollectingDelazifications(
+    cx: *mut root::JSContext,
+    script: root::JS::Handle<*mut root::JSScript>,
+    stencilOut: *mut *mut root::JS::Stencil,
+) -> bool {
+    finish_collecting(cx, (*script.ptr) as usize, stencilOut)
+}
+
+pub(crate) unsafe fn FinishCollectingDelazifications1(
+    cx: *mut root::JSContext,
+    module: root::JS::Handle<*mut root::JSObject>,
+    stencilOut: *mut *mut root::JS::Stencil,
+) -> bool {
+    finish_collecting(cx, (*module.ptr) as usize, stencilOut)
+}
+
 pub(crate) unsafe fn PrepareForInstantiate(
     fc: *mut root::JS::FrontendContext,
     stencil: *mut root::JS::Stencil,
@@ -523,7 +741,14 @@ pub(crate) unsafe fn InstantiateModuleStencil(
 /// active, so the script is compiled again from its source.
 #[cfg(qjs_debugger)]
 unsafe fn instantiate_for_debuggers(cx: &Cx, stencil: &Stencil, flags: i32) -> *mut root::JSScript {
-    let source = &stencil.source;
+    let Some(source) = &stencil.source else {
+        let bytecode = &stencil.bytecode;
+        let script = q::JS_ReadScript(cx.qctx(), bytecode.as_ptr(), bytecode.len(), flags);
+        if q::JS_IsException(script) != 0 {
+            return ptr::null_mut();
+        }
+        return cx.adopt(script).asBits_ as usize as *mut root::JSScript;
+    };
     let buf = source_buffer(source.lineno, source.text.as_ptr(), source.text.len());
     let mut script = q::JS_Eval(
         cx.qctx(),
@@ -567,17 +792,23 @@ unsafe fn instantiate_module_for_debuggers(
     stencil: &Stencil,
     flags: i32,
 ) -> *mut root::JSObject {
-    let source = &stencil.source;
+    let Some(source) = &stencil.source else {
+        let bytecode = &stencil.bytecode;
+        let module = q::JS_ReadModule(cx.qctx(), bytecode.as_ptr(), bytecode.len(), flags);
+        if module.tag() == q::JS_TAG_EXCEPTION {
+            return ptr::null_mut();
+        }
+        return super::module::new_module_object(cx, module, super::module::ModuleKind::JavaScript);
+    };
     let buf = source_buffer(source.lineno, source.text.as_ptr(), source.text.len());
     let mut module = q::JS_Eval(
         cx.qctx(),
         buf.as_ptr() as *const c_char,
         buf.len() - 1,
         source.url.as_ptr(),
-        flags
-            | (q::JS_EVAL_TYPE_MODULE
-                | q::JS_EVAL_FLAG_COMPILE_ONLY
-                | q::JS_EVAL_FLAG_NO_RESOLVE) as i32,
+        flags |
+            (q::JS_EVAL_TYPE_MODULE | q::JS_EVAL_FLAG_COMPILE_ONLY | q::JS_EVAL_FLAG_NO_RESOLVE)
+                as i32,
     );
     if module.tag() == q::JS_TAG_EXCEPTION {
         // Compiling here can fail where the compiling thread succeeded, with less stack left: the
