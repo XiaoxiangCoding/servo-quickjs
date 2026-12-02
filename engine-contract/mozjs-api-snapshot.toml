@@ -4,10 +4,10 @@ bindgen_sha256 = "39053877b056c173c89d1ffb0c70891bb14d46b2485ee7a8a6766eb7308962
 bindgen_definitions = 1225
 unique_names = 1224
 variadic = 11
-implemented = 638
+implemented = 644
 empty = 93
-todo = 494
-eligible = 638
+todo = 488
+eligible = 644
 
 [[api]]
 name = "AbortCollectingDelazifications"
@@ -697,7 +697,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, *const root::JS::ReadOnlyCompileOptions, *mut root::JS::SourceText<root::mozilla::Utf8Unit>) -> root::already_AddRefed<root::JS::Stencil>"
 file = "engine/stencil.rs"
-line = 195
+line = 210
 
 [[api]]
 name = "CompileGlobalScriptToStencil1"
@@ -706,7 +706,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, *const root::JS::ReadOnlyCompileOptions, *mut root::JS::SourceText<u16>) -> root::already_AddRefed<root::JS::Stencil>"
 file = "engine/stencil.rs"
-line = 209
+line = 224
 
 [[api]]
 name = "CompileGlobalScriptToStencil2"
@@ -731,7 +731,7 @@ source = "gluebindings"
 status = "implemented"
 signature = "(*mut root::JS::FrontendContext, *const root::JS::ReadOnlyCompileOptions, *mut root::JS::SourceText<root::mozilla::Utf8Unit>, *mut root::already_AddRefed<root::JS::Stencil>) -> ()"
 file = "engine/stencil.rs"
-line = 121
+line = 136
 
 [[api]]
 name = "CompileJsonModule"
@@ -776,7 +776,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, *const root::JS::ReadOnlyCompileOptions, *mut root::JS::SourceText<root::mozilla::Utf8Unit>) -> root::already_AddRefed<root::JS::Stencil>"
 file = "engine/stencil.rs"
-line = 217
+line = 232
 
 [[api]]
 name = "CompileModuleScriptToStencil1"
@@ -785,7 +785,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, *const root::JS::ReadOnlyCompileOptions, *mut root::JS::SourceText<u16>) -> root::already_AddRefed<root::JS::Stencil>"
 file = "engine/stencil.rs"
-line = 231
+line = 246
 
 [[api]]
 name = "CompileModuleScriptToStencil2"
@@ -794,7 +794,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JS::FrontendContext, *const root::JS::ReadOnlyCompileOptions, *mut root::JS::SourceText<root::mozilla::Utf8Unit>) -> root::already_AddRefed<root::JS::Stencil>"
 file = "engine/stencil.rs"
-line = 239
+line = 254
 
 [[api]]
 name = "CompileModuleScriptToStencil3"
@@ -803,7 +803,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JS::FrontendContext, *const root::JS::ReadOnlyCompileOptions, *mut root::JS::SourceText<u16>) -> root::already_AddRefed<root::JS::Stencil>"
 file = "engine/stencil.rs"
-line = 259
+line = 274
 
 [[api]]
 name = "CompileUtf8File"
@@ -889,7 +889,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, *mut root::JS::FrontendContext, *const root::JS::ReadOnlyCompileOptions) -> bool"
 file = "engine/stencil.rs"
-line = 613
+line = 848
 
 [[api]]
 name = "ConvertSavedFrameToPlainObject"
@@ -1093,17 +1093,19 @@ reason = "qjs_todo!: calling this entry panics until servo-quickjs implements it
 name = "DecodeStencil"
 arity = 4
 source = "jsapi"
-status = "todo"
+status = "implemented"
 signature = "(*mut root::JSContext, *const root::JS::ReadOnlyDecodeOptions, *const root::JS::TranscodeRange, *mut *mut root::JS::Stencil) -> root::JS::TranscodeResult"
-reason = "qjs_todo!: calling this entry panics until servo-quickjs implements it"
+file = "engine/stencil.rs"
+line = 461
 
 [[api]]
 name = "DecodeStencil1"
 arity = 4
 source = "jsapi"
-status = "todo"
+status = "implemented"
 signature = "(*mut root::JS::FrontendContext, *const root::JS::ReadOnlyDecodeOptions, *const root::JS::TranscodeRange, *mut *mut root::JS::Stencil) -> root::JS::TranscodeResult"
-reason = "qjs_todo!: calling this entry panics until servo-quickjs implements it"
+file = "engine/stencil.rs"
+line = 471
 
 [[api]]
 name = "DefineFunctionWithReserved"
@@ -1174,7 +1176,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JS::OwningCompileOptions) -> ()"
 file = "engine/stencil.rs"
-line = 115
+line = 130
 
 [[api]]
 name = "DeleteRealmOptions"
@@ -1236,7 +1238,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JS::FrontendContext) -> ()"
 file = "engine/stencil.rs"
-line = 78
+line = 93
 
 [[api]]
 name = "DestroyRootedIdVector"
@@ -1497,17 +1499,19 @@ reason = "qjs_todo!: calling this entry panics until servo-quickjs implements it
 name = "FinishCollectingDelazifications"
 arity = 3
 source = "jsapi"
-status = "todo"
+status = "implemented"
 signature = "(*mut root::JSContext, root::JS::Handle<*mut root::JSScript>, *mut *mut root::JS::Stencil) -> bool"
-reason = "qjs_todo!: calling this entry panics until servo-quickjs implements it"
+file = "engine/stencil.rs"
+line = 649
 
 [[api]]
 name = "FinishCollectingDelazifications1"
 arity = 3
 source = "jsapi"
-status = "todo"
+status = "implemented"
 signature = "(*mut root::JSContext, root::JS::Handle<*mut root::JSObject>, *mut *mut root::JS::Stencil) -> bool"
-reason = "qjs_todo!: calling this entry panics until servo-quickjs implements it"
+file = "engine/stencil.rs"
+line = 657
 
 [[api]]
 name = "FinishIncrementalGC"
@@ -2848,7 +2852,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JS::FrontendContext) -> bool"
 file = "engine/stencil.rs"
-line = 95
+line = 110
 
 [[api]]
 name = "HadFrontendOutOfMemory"
@@ -3124,7 +3128,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, *const root::JS::InstantiateOptions, *mut root::JS::Stencil, *mut root::JS::InstantiationStorage) -> *mut root::JSScript"
 file = "engine/stencil.rs"
-line = 453
+line = 674
 
 [[api]]
 name = "InstantiateModuleStencil"
@@ -3133,7 +3137,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JSContext, *const root::JS::InstantiateOptions, *mut root::JS::Stencil, *mut root::JS::InstantiationStorage) -> *mut root::JSObject"
 file = "engine/stencil.rs"
-line = 487
+line = 708
 
 [[api]]
 name = "InternalGCReason"
@@ -8002,7 +8006,7 @@ source = "jsapi"
 status = "implemented"
 signature = "() -> *mut root::JS::FrontendContext"
 file = "engine/stencil.rs"
-line = 74
+line = 89
 
 [[api]]
 name = "NewFunctionByIdWithReserved"
@@ -8313,7 +8317,7 @@ source = "gluebindings"
 status = "implemented"
 signature = "(*mut root::JS::FrontendContext, *const root::JS::ReadOnlyCompileOptions) -> *mut root::JS::OwningCompileOptions"
 file = "engine/stencil.rs"
-line = 100
+line = 115
 
 [[api]]
 name = "ParseJSONWithHandler"
@@ -8400,7 +8404,7 @@ source = "jsapi"
 status = "empty"
 signature = "(*mut root::JS::FrontendContext, *mut root::JS::Stencil, *mut root::JS::InstantiationStorage) -> bool"
 file = "engine/stencil.rs"
-line = 444
+line = 665
 reason = "silent no-op: the shim has no observable engine semantics for this entry"
 
 [[api]]
@@ -9203,7 +9207,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JS::FrontendContext, root::JS::NativeStackSize) -> ()"
 file = "engine/stencil.rs"
-line = 82
+line = 97
 
 [[api]]
 name = "SetOutOfMemoryCallback"
@@ -9627,17 +9631,19 @@ line = 329
 name = "StartCollectingDelazifications"
 arity = 4
 source = "jsapi"
-status = "todo"
+status = "implemented"
 signature = "(*mut root::JSContext, root::JS::Handle<*mut root::JSScript>, *mut root::JS::Stencil, *mut root::JS::CollectDelazificationsResult) -> bool"
-reason = "qjs_todo!: calling this entry panics until servo-quickjs implements it"
+file = "engine/stencil.rs"
+line = 629
 
 [[api]]
 name = "StartCollectingDelazifications1"
 arity = 4
 source = "jsapi"
-status = "todo"
+status = "implemented"
 signature = "(*mut root::JSContext, root::JS::Handle<*mut root::JSObject>, *mut root::JS::Stencil, *mut root::JS::CollectDelazificationsResult) -> bool"
-reason = "qjs_todo!: calling this entry panics until servo-quickjs implements it"
+file = "engine/stencil.rs"
+line = 639
 
 [[api]]
 name = "StartIncrementalGC"
@@ -9672,7 +9678,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JS::Stencil) -> ()"
 file = "engine/stencil.rs"
-line = 635
+line = 870
 
 [[api]]
 name = "StencilIsBorrowed"
@@ -9689,7 +9695,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(*mut root::JS::Stencil) -> ()"
 file = "engine/stencil.rs"
-line = 641
+line = 876
 
 [[api]]
 name = "StopDrainingJobQueue"
@@ -9822,7 +9828,7 @@ source = "jsapi"
 status = "implemented"
 signature = "(usize) -> root::JS::NativeStackSize"
 file = "engine/stencil.rs"
-line = 91
+line = 106
 
 [[api]]
 name = "ThrowOnModuleEvaluationFailure"
