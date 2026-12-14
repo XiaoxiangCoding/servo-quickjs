@@ -17,20 +17,20 @@ env:
 
 jobs:
   commit-policy:
-    if: github.event_name == 'pull_request'
+    if: github.event_name != 'push'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
           persist-credentials: false
+      - run: python3 -m unittest discover -s tools/tests
       - name: Check commit policy
         shell: bash
         env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          python3 tools/analyze_commits.py --base "$PR_BASE" --head "$PR_HEAD"
+          BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: python3 tools/analyze_commits.py --base "$BASE" --head "$HEAD_SHA" --format github
 
   fmt:
     runs-on: ubuntu-24.04

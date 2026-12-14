@@ -79,6 +79,11 @@ test262 *args: test262-fetch
 check-bindings: gen-bindings
     git diff --exit-code servo-quickjs/src/bindings.rs
 
+# Check the commits on top of origin/main against HACKING.md's "Commits" (e.g. `--check-build`, `--verbose`).
+[positional-arguments]
+check-commits *args:
+    python3 tools/analyze_commits.py "$@"
+
 # Run the clippy lints the source denies, e.g. `mut_from_ref` in `src/engine` (HACKING.md, "Re-entrancy").
 lint:
     CARGO_TARGET_DIR={{target}} cargo clippy -p mozjs -- -A clippy::all

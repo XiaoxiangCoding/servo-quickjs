@@ -80,13 +80,16 @@ from the shim workspace when a C API signature changes. Set
 
 ## Commits
 
-- Sign off every commit (`git commit -s`, [Developer Certificate of Origin](https://developercertificate.org/)).
+- Sign off every commit as its author (`git commit -s`, [Developer Certificate of Origin](https://developercertificate.org/)). A co-author (`Co-authored-by:`) signs off too; an AI agent is no co-author.
 - Short subject and a short body. The prefix names the part:
-  - `quickjs: … (Qn)` for one QuickJS patch: the C change, `quickjs.h`, the bindings and its row in the patch table;
+  - `quickjs: … (Qn)` for one QuickJS patch: the C change, `quickjs.h`, the bindings and its row in the patch table. A later fix to the patch names the same `Qn` and updates the row if needed. A change to several patches is one commit per patch, so the patches can be replayed onto a newer QuickJS;
+  - `quickjs: update to Bellard QuickJS <commit>` for an update, and `quickjs: … from Bellard QuickJS <commit>` for more of its files;
   - `mozjs: …` for the shim;
   - `quickjs, mozjs: … (Qn)` for a small patch together with its use in the shim, and always when a patch changes a QuickJS API the shim already uses, so neither builds without the other.
+- Every commit that changes `servo-quickjs/quickjs` is a `quickjs` commit of one of these forms.
 - Every commit builds (`cargo check -p mozjs --tests`) and is formatted.
-- Commits written with an AI agent carry an `AI-assisted:` trailer before the sign-off, e.g. `AI-assisted: Yes (agent session; written and tested by the agent)`.
+- Commits written with an AI agent carry one `AI-assisted:` trailer before the sign-off, e.g. `AI-assisted: Yes (agent session; written and tested by the agent)`.
+- `just check-commits` checks the sign-offs, trailers, prefixes and patch IDs of the commits on top of `origin/main`; `--check-build` also builds and checks the formatting of each commit. CI checks pull requests and manual runs. It can't tell whether an agent wrote a commit, or whether code is really from upstream.
 
 ## Branches and versions
 

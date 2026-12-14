@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Analyze topic commits against HACKING.md."""
+"""Check topic commits against the "Commits" rules in HACKING.md."""
 
 import argparse
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,12 @@ PATCH_ROOT = "servo-quickjs/quickjs/"
 HEADER = PATCH_ROOT + "quickjs.h"
 BINDINGS = "servo-quickjs/src/bindings.rs"
 DESIGN = "docs/design.md"
+SHIM_ROOT = "mozjs/"
+SHIM_TESTS = ("mozjs/tests/", "mozjs/upstream-tests/")
+QUICKJS_SCOPES = ("quickjs", "quickjs, mozjs")
+UPSTREAM_SUBJECT = re.compile(r"quickjs: (?:update to|.+ from) Bellard QuickJS [0-9a-f]{7,40}")
+IDENTITY = re.compile(r"[^<>]+\s+<([^<>\s@]+@[^<>\s@]+)>")
+PATCH_ROW = re.compile(r"^\|\s*(Q[0-9]+)\s*\|.*$", re.MULTILINE)
 BUILD_CHECKS = (
     ("build", ("cargo", "check", "-p", "mozjs", "--tests"), "."),
     ("format-workspace", ("cargo", "fmt", "--all", "--check"), "."),
@@ -46,51 +53,49 @@ def finding(rule, status, message, *, evidence=None):
     }
 
 
-def trailers_and_body(message, subject):
-    parsed = decode(git("interpret-trailers", "--parse", input=message.encode("utf-8")))
-    trailers = [
-        (key.casefold(), value.strip())
-        for line in parsed.splitlines()
-        for key, _, value in [line.partition(":")]
-    ]
-    paragraphs = re.split(r"\n[ \t]*\n", message.strip())
-    if trailers:
-        paragraphs.pop()
-    body = "\n\n".join(paragraphs).partition("\n")[2].strip()
-    brevity = (
-        f"Review whether the message is concise. The subject has {len(subject)} "
-        f"characters and the body has {len(body.splitlines())} lines, excluding trailers."
-    )
-    return trailers, finding("brevity", "review", brevity)
+def parse_trailers(text):
+    return [(key.strip().casefold(), value.strip())
+            for key, separator, value in (line.partition(":") for line in text.split("\n"))
+            if separator]
 
 
-def message_findings(trailers, expected_ai):
+def identity_email(value):
+    match = IDENTITY.fullmatch(value)
+    return match[1].casefold() if match else None
+
+
+def message_findings(trailers, author_email, expected_ai):
     signoffs = [(index, value) for index, (key, value) in enumerate(trailers)
                 if key == "signed-off-by"]
+    signers = {identity_email(value) for _, value in signoffs}
+    if not signoffs:
+        yield finding("sign-off", "fail",
+                      "Add a Signed-off-by trailer with your name and email (git commit -s).")
+    elif None in signers:
+        yield finding("sign-off", "fail",
+                      "Use the format Signed-off-by: Name <email> for each sign-off.")
+    elif author_email.casefold() not in signers:
+        yield finding("sign-off", "fail",
+                      f"The author, {author_email}, has to sign off (git commit -s).",
+                      evidence=[value for _, value in signoffs])
+    else:
+        yield finding("sign-off", "pass", "The author signed off.")
+
+    unsigned = [value for key, value in trailers
+                if key == "co-authored-by" and identity_email(value) not in signers - {None}]
+    yield finding("co-author", "fail" if unsigned else "pass",
+                  "Each co-author signs off too. An AI agent is no co-author: "
+                  "use the AI-assisted trailer instead." if unsigned
+                  else "Every co-author signed off.",
+                  evidence=unsigned or None)
+
     ai = [(index, value) for index, (key, value) in enumerate(trailers)
           if key == "ai-assisted"]
-    forbidden = [key for key, _ in trailers if key == "co-authored-by"]
-
-    valid = bool(signoffs) and all(
-        re.fullmatch(r"[^<>]+\s+<[^<>\s@]+@[^<>\s@]+>", value)
-        for _, value in signoffs
-    )
-    if not signoffs:
-        signoff_message = "Add a Signed-off-by trailer with your name and email (git commit -s)."
-    elif not valid:
-        signoff_message = "Use the format Signed-off-by: Name <email> for each sign-off."
-    else:
-        signoff_message = "Each Signed-off-by trailer contains a name and email."
-    yield finding("sign-off", "pass" if valid else "fail", signoff_message)
-    yield finding("co-author", "fail" if forbidden else "pass",
-                  f"Remove the Co-authored-by trailers ({len(forbidden)} found)." if forbidden
-                  else "The commit has no Co-authored-by trailers.",
-                  evidence=forbidden or None)
     if not ai:
-        yield finding("ai-assisted", "fail" if expected_ai else "review",
+        yield finding("ai-assisted", "fail" if expected_ai else "pass",
                       "Add an AI-assisted trailer because this commit was selected with --ai-assisted."
                       if expected_ai else
-                      "The commit has no AI-assisted trailer. Confirm whether AI assistance applies.")
+                      "No AI-assisted trailer; only commits written with an AI agent need one.")
     elif len(ai) > 1:
         yield finding("ai-assisted", "fail",
                       f"Expected at most one AI-assisted trailer; found {len(ai)}.")
@@ -102,117 +107,129 @@ def message_findings(trailers, expected_ai):
                       else "AI-assisted must be nonempty and precede the first sign-off.")
 
 
-def patch_rows(commit, patch_id):
-    if not commit:
-        return []
-    # An older commit may predate the design document.
-    if not git("ls-tree", commit, "--", DESIGN):
-        return []
-    pattern = re.compile(r"^\|\s*" + re.escape(patch_id) + r"\s*\|", re.MULTILINE)
-    return [line for line in decode(git("show", f"{commit}:{DESIGN}")).splitlines()
-            if pattern.match(line)]
+def design_text(commit):
+    if not commit or not git("ls-tree", commit, "--", DESIGN):
+        return ""
+    return decode(git("show", f"{commit}:{DESIGN}"))
 
 
-def check_patch_id(scope, subject):
-    if scope not in {"quickjs", "quickjs, mozjs"}:
-        return None, []
-
-    match = re.search(r"\((Q[0-9]+)\)$", subject)
-    if not match:
-        return None, [finding("patch-id", "fail",
-                              "End the QuickJS subject with a patch ID such as (Q54).")]
-
-    patch_id = match[1]
-    return patch_id, [finding("patch-id", "pass", f"The subject declares patch {patch_id}.",
-                              evidence=patch_id)]
+def patch_rows(commit):
+    """Returns (patch ID, row) for each row of the patch table in the design doc."""
+    text = design_text(commit)
+    start = text.find("\n## QuickJS patches\n")
+    section = text[start:].split("\n## ", 2)[1] if start >= 0 else ""
+    return [(match[1], match[0]) for match in PATCH_ROW.finditer(section)]
 
 
-def check_patch_files(commit, parent_commit, patch_id, paths, quickjs_paths):
-    current_rows = patch_rows(commit, patch_id)
-    parent_rows = patch_rows(parent_commit, patch_id)
+def next_patch_id(commit):
+    numbers = [int(patch_id[1:]) for patch_id, _ in patch_rows(commit)]
+    return f"Q{max(numbers, default=0) + 1}"
+
+
+def check_patch_files(commit, parent_commit, patch_id, paths, vendored):
+    rows = patch_rows(commit)
+    parent_rows = patch_rows(parent_commit)
+    own_rows = [row for row_id, row in rows if row_id == patch_id]
+    other_rows = sorted({row_id for row_id, _ in set(rows) ^ set(parent_rows)} - {patch_id})
     evidence = {
-        "c_paths": [path for path in quickjs_paths if path.endswith(".c")],
+        "new_patch": all(row_id != patch_id for row_id, _ in parent_rows),
+        "vendored_paths": vendored,
         "header_changed": HEADER in paths,
         "bindings_changed": BINDINGS in paths,
-        "patch_rows": len(current_rows),
-        "parent_patch_rows": len(parent_rows),
+        "patch_rows": len(own_rows),
+        "other_patch_rows": other_rows,
     }
-    problems = []
-    if parent_rows:
-        problems.append(f"{patch_id} already exists in {DESIGN} before this commit.")
-    if len(current_rows) != 1:
-        problems.append(f"Expected one {patch_id} row in {DESIGN} after this commit, "
-                        f"but found {len(current_rows)}.")
-    if problems:
-        return finding("patch-files", "fail", " ".join(problems), evidence=evidence)
+    if len(own_rows) != 1:
+        message = (f"Add a row for {patch_id} to the patch table in {DESIGN}." if not own_rows
+                   else f"Expected one {patch_id} row in {DESIGN}, but found {len(own_rows)}.")
+        return finding("patch-files", "fail", message, evidence=evidence)
 
-    if not evidence["c_paths"]:
-        problems.append("Review the patch contents. No QuickJS C file changed.")
+    problems = []
+    if other_rows:
+        problems.append(f"The commit also changes the rows of {', '.join(other_rows)}.")
+    if not vendored:
+        problems.append(f"The commit names {patch_id} but changes nothing in {PATCH_ROOT}.")
     if evidence["header_changed"] and not evidence["bindings_changed"]:
         problems.append("quickjs.h changed. Check whether the generated bindings need an update.")
     if problems:
         return finding("patch-files", "review", " ".join(problems), evidence=evidence)
+    action = "adds" if evidence["new_patch"] else "changes"
     return finding("patch-files", "pass",
-                   f"The commit changes QuickJS C code and adds a new {patch_id} row in {DESIGN}.",
+                   f"The commit {action} patch {patch_id}, which has a row in {DESIGN}.",
                    evidence=evidence)
 
 
-def check_scope(scope, quickjs_paths, shim_paths):
-    # Expected changed areas for each subject prefix: (QuickJS, mozjs shim).
-    expected = {
-        "quickjs": (True, False),
-        "mozjs": (False, True),
-        "quickjs, mozjs": (True, True),
-    }
-    changed = (bool(quickjs_paths), bool(shim_paths))
-    matches = expected.get(scope) == changed
-    observed_prefix = next((prefix for prefix, areas in expected.items() if areas == changed), None)
-    if matches:
-        message = f"The changed paths match the {scope!r} subject prefix."
-    elif observed_prefix:
-        label = f"The subject uses {scope!r}" if scope else "The subject has no scope prefix"
-        message = f"{label}. The QuickJS and shim paths match the {observed_prefix!r} prefix."
-    else:
-        message = "Review the subject prefix. No QuickJS or mozjs shim paths changed."
-    return finding("scope", "pass" if matches else "review", message, evidence={
-        "prefix": scope,
-        "quickjs_paths": quickjs_paths,
-        "shim_paths": shim_paths,
-    })
-
-
-def diff_findings(commit, parent_commit_ids, scope, patch_id):
-    if len(parent_commit_ids) > 1:
-        for rule in ("scope", "patch-files"):
-            yield finding(rule, "review", "Merge commit requires a choice of parent.")
-        return
-
-    paths = {
+def changed_paths(commit):
+    return {
         os.fsdecode(path) for path in git(
             "diff-tree", "--root", "--no-commit-id", "--no-renames",
             "--name-only", "-r", "-z", commit,
         ).split(b"\0") if path
     }
-    quickjs = sorted(path for path in paths if path.startswith(PATCH_ROOT) or path == BINDINGS)
-    shim = sorted(path for path in paths if path.startswith("mozjs/"))
-    parent_commit = parent_commit_ids[0] if parent_commit_ids else None
 
-    yield check_scope(scope, quickjs, shim)
-    if patch_id:
-        yield check_patch_files(commit, parent_commit, patch_id, paths, quickjs)
+
+def patch_findings(commit, parent_commit, subject, paths):
+    scope = subject.partition(":")[0] if ":" in subject else ""
+    vendored = sorted(path for path in paths if path.startswith(PATCH_ROOT))
+    shim = sorted(path for path in paths
+                  if path.startswith(SHIM_ROOT) and not path.startswith(SHIM_TESTS))
+    if scope not in QUICKJS_SCOPES:
+        if vendored:
+            yield finding("scope", "fail",
+                          f"Commit changes to {PATCH_ROOT} separately, with a quickjs prefix.",
+                          evidence=vendored)
+        elif shim and not scope:
+            yield finding("scope", "review",
+                          "Name the part in the subject: 'mozjs:' for the shim.", evidence=shim)
+        return
+
+    if scope == "quickjs" and shim:
+        yield finding("scope", "review",
+                      "The commit also changes the shim: use the 'quickjs, mozjs' prefix.",
+                      evidence=shim)
+    elif scope == "quickjs, mozjs" and not shim:
+        yield finding("scope", "review",
+                      "The commit changes no shim code: use the 'quickjs' prefix.")
+    else:
+        yield finding("scope", "pass", f"The changed paths match the {scope!r} prefix.")
+
+    named = re.findall(r"\bQ[0-9]+\b", subject)
+    suffix = re.search(r"\((Q[0-9]+)\)$", subject)
+    if suffix and named == [suffix[1]]:
+        patch_id = suffix[1]
+        yield finding("patch-id", "pass", f"The subject names patch {patch_id}.",
+                      evidence=patch_id)
+        yield check_patch_files(commit, parent_commit, patch_id, paths, vendored)
+    elif not named and UPSTREAM_SUBJECT.fullmatch(subject):
+        yield finding("patch-id", "review",
+                      "Check that the commit only takes code from upstream QuickJS, "
+                      "and that it updates UPSTREAM if it moves the pin.")
+    elif len(named) > 1:
+        yield finding("patch-id", "fail",
+                      "Name one patch per commit: split a change to several patches.",
+                      evidence=named)
+    else:
+        yield finding("patch-id", "fail",
+                      f"End the subject with the patch it changes, such as "
+                      f"({next_patch_id(commit)}) for a new one. Code taken from upstream is "
+                      f"'quickjs: update to Bellard QuickJS <commit>' or "
+                      f"'quickjs: ... from Bellard QuickJS <commit>'.")
 
 
 def analyze(commit, expected_ai):
-    # %P is the parent commit IDs, %s is the subject, and %B is the full
-    # commit message (subject and body). %x00 separates the fields with NUL.
-    metadata = decode(git("show", "-s", "--format=%P%x00%s%x00%B", commit))
-    parent_commit_ids, subject, message = metadata.split("\0", 2)
-    scope = subject.partition(":")[0] if ":" in subject else ""
-    trailers, brevity = trailers_and_body(message, subject)
-    findings = [*message_findings(trailers, expected_ai), brevity]
-    patch_id, patch_findings = check_patch_id(scope, subject)
-    findings.extend(patch_findings)
-    findings.extend(diff_findings(commit, parent_commit_ids.split(), scope, patch_id))
+    # %P is the parent commit IDs, %ae the author email and %s the subject,
+    # followed by the trailers, one "Key: value" per line. %x00 separates the fields.
+    metadata = decode(git("show", "-s", "--encoding=UTF-8",
+                          "--format=%P%x00%ae%x00%s%x00%(trailers:only,unfold)", commit))
+    parent_commit_ids, author_email, subject, trailers = metadata.split("\0", 3)
+    parent_commit_ids = parent_commit_ids.split()
+    findings = list(message_findings(parse_trailers(trailers), author_email, expected_ai))
+    if len(parent_commit_ids) > 1:
+        findings.append(finding("linear", "fail",
+                                "main is linear: rebase onto it instead of merging."))
+    else:
+        parent_commit = parent_commit_ids[0] if parent_commit_ids else None
+        findings.extend(patch_findings(commit, parent_commit, subject, changed_paths(commit)))
     return {"sha": commit, "subject": subject, "findings": findings}
 
 
@@ -264,16 +281,65 @@ def check_snapshots(reports):
         shutil.rmtree(directory)
 
 
+def escape_data(text):
+    return text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
+def escape_property(text):
+    return escape_data(text).replace(":", "%3A").replace(",", "%2C")
+
+
+def print_github(reports, errors):
+    """Prints GitHub Actions annotations: errors for failures, warnings for results to review."""
+    levels = {"fail": "error", "error": "error", "review": "warning"}
+    for report in reports:
+        for result in report["findings"]:
+            level = levels.get(result["status"])
+            if not level:
+                continue
+            title = escape_property(f"Commit policy: {result['rule']}")
+            text = f"{report['sha'][:12]} {report['subject']}: {result['message']}"
+            print(f"::{level} title={title}::{escape_data(text)}")
+            evidence = result["evidence"]
+            if isinstance(evidence, dict) and evidence.get("output"):
+                token = secrets.token_hex(16)
+                print(f"::stop-commands::{token}")
+                print(evidence["output"])
+                print(f"::{token}::")
+    for error in errors:
+        print(f"::error title={escape_property('Commit policy')}::{escape_data(error)}")
+    print(f"Checked {len(reports)} commits.")
+
+
+def print_text(reports, errors, verbose):
+    for report in reports:
+        print(f"{report['sha']} {report['subject']}")
+        for result in report["findings"]:
+            if result["status"] == "pass" and not verbose:
+                continue
+            print(f"  {result['status']:7} {result['rule']}: {result['message']}")
+            evidence = result["evidence"]
+            if isinstance(evidence, dict) and evidence.get("output"):
+                for line in evidence["output"].splitlines():
+                    print(f"    {line}")
+    for error in errors:
+        print(error, file=sys.stderr)
+
+
 def arguments():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--base", help="range base (default: main)")
+    parser.add_argument("--base", help="range base (default: origin/main)")
     parser.add_argument("--head", help="range head (default: HEAD)")
     parser.add_argument("--commit", help="analyze one commit")
     parser.add_argument("--ai-assisted", action="append", default=[], metavar="REF",
                         help="require an AI-assisted trailer for this commit (repeatable)")
-    parser.add_argument("--format", choices=("text", "json"), default="text")
+    parser.add_argument("--format", choices=("text", "json", "github"), default="text",
+                        help="github prints GitHub Actions annotations")
+    parser.add_argument("--verbose", action="store_true",
+                        help="also print the checks that pass (text format)")
     parser.add_argument("--check-build", action="store_true",
-                        help="run build scripts and format checks from trusted revisions")
+                        help="also build and check the formatting of each commit, which runs "
+                             "its build scripts: only for commits you trust")
     args = parser.parse_args()
     if args.commit is not None and (args.base is not None or args.head is not None):
         parser.error("--commit cannot be combined with --base or --head")
@@ -290,7 +356,7 @@ def main():
         if args.commit is not None:
             commits = [resolve(args.commit)]
         else:
-            base, head = resolve(args.base or "main"), resolve(args.head or "HEAD")
+            base, head = resolve(args.base or "origin/main"), resolve(args.head or "HEAD")
             commits = decode(git("rev-list", "--topo-order", "--reverse",
                                  f"{base}..{head}")).splitlines()
         expected_ai = {resolve(ref) for ref in args.ai_assisted}
@@ -300,12 +366,6 @@ def main():
             reports.append(analyze(commit, commit in expected_ai))
         if args.check_build:
             check_snapshots(reports)
-        else:
-            for report in reports:
-                report["findings"].extend(
-                    finding(rule, "skipped", "Run with --check-build to check this revision.")
-                    for rule, _, _ in BUILD_CHECKS
-                )
     except subprocess.CalledProcessError as error:
         errors.append(decode(error.stderr or b"").strip() or str(error))
     except OSError as error:
@@ -313,17 +373,10 @@ def main():
 
     if args.format == "json":
         print(json.dumps({"schema_version": 1, "commits": reports, "errors": errors}, indent=2))
+    elif args.format == "github":
+        print_github(reports, errors)
     else:
-        for report in reports:
-            print(f"{report['sha']} {report['subject']}")
-            for result in report["findings"]:
-                print(f"  {result['status']:7} {result['rule']}: {result['message']}")
-                evidence = result["evidence"]
-                if isinstance(evidence, dict) and evidence.get("output"):
-                    for line in evidence["output"].splitlines():
-                        print(f"    {line}")
-        for error in errors:
-            print(error, file=sys.stderr)
+        print_text(reports, errors, args.verbose)
     statuses = {result["status"] for report in reports for result in report["findings"]}
     if errors or "error" in statuses:
         return 2
