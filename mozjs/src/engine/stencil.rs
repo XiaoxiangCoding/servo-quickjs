@@ -447,8 +447,8 @@ unsafe fn to_string(ctx: *mut q::JSContext, value: q::JSValue) -> Option<String>
     Some(string)
 }
 
-/// What `DecodeStencil` decodes: the bytes that `JS_WriteObject` wrote for a script or module.
-/// QJS's bytecode is accepted directly, and the kind is read from its root tag.
+/// What `DecodeStencil` decodes: the bytes that this build's `JS_WriteObject` wrote for a script
+/// or a module. The bytes are taken as they are; the kind is read from the root tag.
 pub(crate) unsafe fn DecodeStencil(
     cx: *mut root::JSContext,
     options: *const root::JS::ReadOnlyDecodeOptions,
@@ -469,8 +469,8 @@ pub(crate) unsafe fn DecodeStencil1(
     decode_stencil(range, stencilOut)
 }
 
-/// Copies and validates a QuickJS bytecode buffer. The copy means a stencil never depends on the
-/// caller's buffer, even when `ReadOnlyDecodeOptions::borrowBuffer` is set.
+/// Copies a QuickJS bytecode buffer. The copy means a stencil never depends on the caller's
+/// buffer, even when `ReadOnlyDecodeOptions::borrowBuffer` is set.
 unsafe fn decode_stencil(
     range: *const root::JS::TranscodeRange,
     stencilOut: *mut *mut root::JS::Stencil,
@@ -512,9 +512,11 @@ unsafe fn decode_stencil(
     }
 }
 
-/// Reads `bytes` in a temporary runtime to validate them, and returns the kind of code they
-/// hold. `JS_ReadObject` reports neither an exception nor the root tag without a runtime, and
-/// reading also rejects bytecode from a different QuickJS version.
+/// Reads `bytes` in a temporary runtime to find out whether they hold a script or a module, and
+/// which. `JS_ReadObject` reports neither an exception nor the root tag without a runtime. It
+/// checks the version and the structure of what it reads, so it rejects bytecode of another
+/// bytecode version and some damaged bytes, but not opcodes, operands or jump targets: other
+/// input is not made safe by reading it.
 unsafe fn decode_bytecode(bytes: &[u8]) -> Option<StencilKind> {
     let rt = q::JS_NewRuntime();
     if rt.is_null() {

@@ -168,13 +168,16 @@ The cost is memory: values stay alive until the end of the task. A build with `Q
   `import.meta` and module privates survive the round trip; instantiating a stencil with the entry
   point of the other kind throws a TypeError. A compilation with a `JSContext` that fails throws
   in it at once the error that `ConvertFrontendErrorsToRuntimeErrors` would.
-- `DecodeStencil` and `DecodeStencil1` decode the bytes `JS_WriteObject` wrote for a script or a
-  module and copy them, so the stencil does not borrow the caller's buffer. A temporary QuickJS
-  runtime validates the bytes with `JS_ReadObject` and reads the kind from the root tag; foreign,
-  corrupt or version-mismatched input returns `Failure_BadDecode` and leaves `stencilOut` null.
-  A decoded stencil has no source text. With an active debugger it is instantiated directly from
-  bytecode, so it has QuickJS's positions rather than SpiderMonkey's source positions and
-  sourceURL.
+- `DecodeStencil` and `DecodeStencil1` decode the bytes that this build's `JS_WriteObject` wrote
+  for a script or a module and copy them, so the stencil does not borrow the caller's buffer. A
+  temporary QuickJS runtime reads the bytes with `JS_ReadObject` to tell a script from a module;
+  when `JS_ReadObject` rejects them or they hold neither, they return `Failure_BadDecode` and
+  leave `stencilOut` null. Other input is not checked: QuickJS's bytecode reader verifies neither
+  opcodes, operands nor jump targets, so damaged bytes or the bytecode of another build are not
+  always rejected, and can crash the process or run differently. A decoded stencil has no source
+  text. With an active debugger it is read from bytecode and reported to the debugger with an
+  empty URL and source text, so it has QuickJS's positions rather than SpiderMonkey's source
+  positions and sourceURL.
 - QuickJS compiles every function eagerly, so `StartCollectingDelazifications`,
   `StartCollectingDelazifications1`, `FinishCollectingDelazifications` and
   `FinishCollectingDelazifications1` only model SpiderMonkey's state machine. Start records the
