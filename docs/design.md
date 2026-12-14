@@ -166,7 +166,8 @@ The cost is memory: values stay alive until the end of the task. A build with `Q
   forms). A module stencil is linked and evaluated like `CompileModule1`'s record.
   `InstantiateModuleStencil` reads it in the current realm with a [[ScriptOrModule]] record, so
   `import.meta` and module privates survive the round trip; instantiating a stencil with the entry
-  point of the other kind throws a TypeError.
+  point of the other kind throws a TypeError. A compilation with a `JSContext` that fails throws
+  in it at once the error that `ConvertFrontendErrorsToRuntimeErrors` would.
 - `DecodeStencil` and `DecodeStencil1` decode the bytes `JS_WriteObject` wrote for a script or a
   module and copy them, so the stencil does not borrow the caller's buffer. A temporary QuickJS
   runtime validates the bytes with `JS_ReadObject` and reads the kind from the root tag; foreign,

@@ -292,8 +292,10 @@ pub(crate) unsafe fn CompileModuleScriptToStencil3(
     }
 }
 
-/// Compilation with a context: there is no frontend context to record failures in, so the error
-/// is thrown in `cx`, as a failed `JS_Eval` in it would.
+/// Compilation with a context. The source is compiled in a runtime of its own, as with a frontend
+/// context, and a failure is thrown in `cx` at once, as the caller has no later step at which to
+/// convert the errors of a frontend context: `ConvertFrontendErrorsToRuntimeErrors` compiles the
+/// source again in `cx`, which throws the same error at the same position.
 unsafe fn compile_with_context(
     cx: *mut root::JSContext,
     options: *const root::JS::ReadOnlyCompileOptions,
@@ -303,11 +305,10 @@ unsafe fn compile_with_context(
 ) -> root::already_AddRefed<root::JS::Stencil> {
     let fc = NewFrontendContext();
     let stencil = compile_utf8_to_stencil(fc, options, units, len, kind, units, len);
-    let failed = (*(fc as *mut FrontendContext)).failed.take();
-    DestroyFrontendContext(fc);
-    if let Some(failed) = failed {
-        throw_compilation_error(cx, &failed);
+    if stencil.is_null() {
+        ConvertFrontendErrorsToRuntimeErrors(cx, fc, options);
     }
+    DestroyFrontendContext(fc);
     root::already_AddRefed {
         _phantom_0: std::marker::PhantomData,
         mRawPtr: stencil,
@@ -333,24 +334,14 @@ unsafe fn compile_utf16_with_context(
         text.as_ptr(),
         text.len(),
     );
-    let failed = (*(fc as *mut FrontendContext)).failed.take();
-    DestroyFrontendContext(fc);
-    if let Some(failed) = failed {
-        throw_compilation_error(cx, &failed);
+    if stencil.is_null() {
+        ConvertFrontendErrorsToRuntimeErrors(cx, fc, options);
     }
+    DestroyFrontendContext(fc);
     root::already_AddRefed {
         _phantom_0: std::marker::PhantomData,
         mRawPtr: stencil,
     }
-}
-
-/// Throws a frontend compilation error in `cx`. Whether the error is a module's matters to a
-/// debugger's `onNewScript`, so `ConvertFrontendErrorsToRuntimeErrors` can compile its source with
-/// the same kind of code; a context compilation leaves no step to inspect them, and a module and a
-/// script reject the same syntax.
-unsafe fn throw_compilation_error(cx: *mut root::JSContext, failed: &FailedCompilation) {
-    let message = CString::new(failed.error.1.replace('\0', "")).unwrap_or_default();
-    throw_error(cx, failed.error.0, &message);
 }
 
 /// Compiles `source` in a runtime of its own, on the calling thread, to the bytecode of a global
