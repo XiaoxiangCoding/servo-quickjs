@@ -155,3 +155,74 @@ unsafe fn execute(cx: &mut JSContext, script: *mut JSScript) -> Value {
     assert!(JS_ExecuteScript(cx, script.handle(), rval.handle_mut()));
     rval.get()
 }
+
+/// Reads bytecode as `JS_ReadScript` does for a script and `JS_ReadModule` does for a module.
+unsafe fn read(ctx: *mut qjs::JSContext, bytes: &[u8], kind: Kind) -> qjs::JSValue {
+    match kind {
+        Kind::Script => qjs::JS_ReadScript(ctx, bytes.as_ptr(), bytes.len(), 0),
+        Kind::Module => qjs::JS_ReadModule(ctx, bytes.as_ptr(), bytes.len(), 0),
+    }
+}
+
+/// Runs `f` with a QuickJS runtime and context of their own.
+fn with_context(f: impl FnOnce(*mut qjs::JSContext)) {
+    unsafe {
+        let rt = qjs::JS_NewRuntime();
+        assert!(!rt.is_null());
+        let ctx = qjs::JS_NewContext(rt);
+        assert!(!ctx.is_null());
+        f(ctx);
+        qjs::JS_FreeContext(ctx);
+        qjs::JS_FreeRuntime(rt);
+    }
+}
+
+/// `JS_ReadScript` and `JS_ReadModule` (patches Q50 and Q58) give an exception for bytes that
+/// hold the other kind of code, or that they cannot read.
+#[test]
+fn read_script_and_module_reject_other_bytes() {
+    with_context(|ctx| unsafe {
+        let script = bytecode("6 * 7", Kind::Script);
+        let module = bytecode("export const answer = 42;", Kind::Module);
+        for (bytes, kind) in [
+            (&module[..], Kind::Script),
+            (&script[..], Kind::Module),
+            (&script[..script.len() / 2], Kind::Script),
+            (&module[..module.len() / 2], Kind::Module),
+        ] {
+            assert_eq!(read(ctx, bytes, kind).tag(), qjs::JS_TAG_EXCEPTION);
+            qjs::JS_FreeValue(ctx, qjs::JS_GetException(ctx));
+        }
+    });
+}
+
+/// Whether `JS_GetScriptInfo` reports code as top-level code, the code of a script or of a module.
+#[cfg(feature = "debugger")]
+unsafe fn is_toplevel(code: qjs::JSValue) -> i32 {
+    let mut info: qjs::JSScriptInfo = std::mem::zeroed();
+    qjs::JS_GetScriptInfo(code, &mut info);
+    info.is_toplevel
+}
+
+/// `JS_GetScriptInfo` reports the code of a script and of a module as top-level code (Q47). The
+/// bytecode does not carry the flag, so `JS_ReadScript` and `JS_ReadModule` (patches Q50 and Q58)
+/// set it on the code they read, as `JS_Eval` does on the code it compiles.
+#[cfg(feature = "debugger")]
+#[test]
+fn read_script_and_module_are_top_level_code() {
+    with_context(|ctx| unsafe {
+        let script = bytecode("6 * 7", Kind::Script);
+        let module = bytecode("export const answer = 42;", Kind::Module);
+
+        let code = read(ctx, &script, Kind::Script);
+        assert_eq!(code.tag(), qjs::JS_TAG_FUNCTION_BYTECODE);
+        assert_eq!(is_toplevel(code), 1);
+        qjs::JS_FreeValue(ctx, code);
+        let m = read(ctx, &module, Kind::Module);
+        assert_eq!(m.tag(), qjs::JS_TAG_MODULE);
+        let code = qjs::JS_GetModuleScript(ctx, m.ptr() as *mut qjs::JSModuleDef);
+        assert_eq!(is_toplevel(code), 1);
+        qjs::JS_FreeValue(ctx, code);
+        qjs::JS_FreeValue(ctx, m);
+    });
+}

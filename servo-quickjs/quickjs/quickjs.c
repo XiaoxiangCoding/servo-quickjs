@@ -41242,6 +41242,10 @@ JSValue JS_ReadScript(JSContext *ctx, const uint8_t *buf, size_t buf_len, int ev
         JS_FreeValue(ctx, obj);
         return JS_ThrowTypeError(ctx, "not a script");
     }
+    /* Servo: a script's code is top-level code, as JS_Eval() compiles it; the flag (Q47) is not
+       in the bytecode */
+    if (!JS_IsException(obj))
+        ((JSFunctionBytecode *)JS_VALUE_GET_PTR(obj))->is_toplevel = TRUE;
     return obj;
 }
 
@@ -41251,6 +41255,7 @@ JSValue JS_ReadScript(JSContext *ctx, const uint8_t *buf, size_t buf_len, int ev
 JSValue JS_ReadModule(JSContext *ctx, const uint8_t *buf, size_t buf_len, int eval_flags)
 {
     JSScriptOrModule *sm;
+    JSModuleDef *m;
     JSValue obj;
 
     sm = js_new_script_or_module(ctx, NULL);
@@ -41262,6 +41267,13 @@ JSValue JS_ReadModule(JSContext *ctx, const uint8_t *buf, size_t buf_len, int ev
     if (!JS_IsException(obj) && JS_VALUE_GET_TAG(obj) != JS_TAG_MODULE) {
         JS_FreeValue(ctx, obj);
         return JS_ThrowTypeError(ctx, "not a module");
+    }
+    /* Servo: the code of a module is top-level code, as JS_Eval() compiles it; the flag (Q47) is
+       not in the bytecode */
+    if (!JS_IsException(obj)) {
+        m = JS_VALUE_GET_PTR(obj);
+        if (JS_VALUE_GET_TAG(m->func_obj) == JS_TAG_FUNCTION_BYTECODE)
+            ((JSFunctionBytecode *)JS_VALUE_GET_PTR(m->func_obj))->is_toplevel = TRUE;
     }
     return obj;
 }

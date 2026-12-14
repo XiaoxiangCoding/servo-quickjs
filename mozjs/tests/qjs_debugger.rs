@@ -7,7 +7,7 @@
 
 #![cfg(feature = "debugger")]
 
-use std::ffi::CStr;
+use std::ffi::{c_void, CStr, CString};
 use std::ptr::{self, NonNull};
 use std::sync::{Arc, OnceLock};
 
@@ -20,12 +20,14 @@ use mozjs::jsapi::{
 };
 use mozjs::jsval::{JSVal, ObjectValue, UndefinedValue};
 use mozjs::offthread::{compile_to_stencil_offthread, FrontendContext};
+use mozjs::qjs;
 use mozjs::realm::AutoRealm;
 use mozjs::rooted;
 use mozjs::rust::wrappers2::{
-    ClearKeptObjects, Compile, CompileFunction, CompileModule, CompileModule1, Evaluate,
-    InstantiateGlobalStencil, InstantiateModuleStencil, JS_DefineDebuggerObject, JS_ExecuteScript,
-    JS_NewGlobalObject, JS_SetNativeStackQuota, JS_SetProperty, ModuleEvaluate, ModuleLink, JS_GC,
+    ClearKeptObjects, Compile, CompileFunction, CompileModule, CompileModule1, DecodeStencil,
+    Evaluate, InstantiateGlobalStencil, InstantiateModuleStencil, JS_DefineDebuggerObject,
+    JS_ExecuteScript, JS_NewGlobalObject, JS_SetNativeStackQuota, JS_SetProperty, ModuleEvaluate,
+    ModuleLink, JS_GC,
 };
 use mozjs::rust::{
     evaluate_script, transform_str_to_source_text, transform_u16_to_source_text,
@@ -663,6 +665,126 @@ fn new_scripts_of_other_compile_paths() {
             other_global,
             "assertEq(scripts.length, 6, 'the other emulation sees them too');
              assertEq(new Set(scripts.map(s => s.source.id)).size, 6, 'one source each');",
+        );
+    });
+}
+
+/// Compiles `source` to the bytecode that `JS_WriteObject` writes for a script or a module.
+unsafe fn bytecode(source: &str, module: bool) -> Vec<u8> {
+    let rt = qjs::JS_NewRuntime();
+    assert!(!rt.is_null());
+    let ctx = qjs::JS_NewContext(rt);
+    assert!(!ctx.is_null());
+    let source = CString::new(source).unwrap();
+    let flags = if module {
+        qjs::JS_EVAL_TYPE_MODULE | qjs::JS_EVAL_FLAG_COMPILE_ONLY | qjs::JS_EVAL_FLAG_NO_RESOLVE
+    } else {
+        qjs::JS_EVAL_TYPE_GLOBAL | qjs::JS_EVAL_FLAG_COMPILE_ONLY
+    } as i32;
+    let compiled = qjs::JS_Eval(
+        ctx,
+        source.as_ptr(),
+        source.as_bytes().len(),
+        c"stencil.js".as_ptr(),
+        flags,
+    );
+    assert_eq!(qjs::JS_IsException(compiled), 0);
+    let mut len = 0;
+    let buffer = qjs::JS_WriteObject(ctx, &mut len, compiled, qjs::JS_WRITE_OBJ_BYTECODE as i32);
+    qjs::JS_FreeValue(ctx, compiled);
+    assert!(!buffer.is_null());
+    let bytes = std::slice::from_raw_parts(buffer, len).to_vec();
+    qjs::js_free(ctx, buffer as *mut c_void);
+    qjs::JS_FreeContext(ctx);
+    qjs::JS_FreeRuntime(rt);
+    bytes
+}
+
+/// Decodes bytecode to a stencil, as a caller of `DecodeStencil` does.
+unsafe fn decode(cx: &mut JSContext, bytes: &mut [u8]) -> *mut jsapi::Stencil {
+    let options: jsapi::ReadOnlyDecodeOptions = std::mem::zeroed();
+    let start = bytes.as_mut_ptr();
+    let range = jsapi::TranscodeRange {
+        _phantom_0: std::marker::PhantomData,
+        mStart: jsapi::mozilla::RangedPtr {
+            _phantom_0: std::marker::PhantomData,
+            mPtr: start,
+        },
+        mEnd: jsapi::mozilla::RangedPtr {
+            _phantom_0: std::marker::PhantomData,
+            mPtr: start.add(bytes.len()),
+        },
+    };
+    let mut stencil = ptr::null_mut();
+    assert_eq!(
+        DecodeStencil(cx, &options, &range, &mut stencil),
+        jsapi::TranscodeResult::Ok
+    );
+    stencil
+}
+
+#[test]
+fn decoded_stencils_are_reported_to_the_debugger() {
+    with_globals(|cx, global, debuggee, _| unsafe {
+        eval(
+            cx,
+            global,
+            "var dbg = recordHookErrors(new Debugger(debuggee)), scripts = [], frames = [];
+             dbg.onNewScript = s => scripts.push(s);
+             dbg.onEnterFrame = frame => frames.push([frame.script, frame.type]);",
+        );
+        {
+            let mut realm = AutoRealm::new_from_handle(cx, debuggee);
+            let cx = &mut *realm;
+            let options =
+                CompileOptionsWrapper::new(cx, c"https://example.com/decoded.js".to_owned(), 1);
+            let fc = FrontendContext::new();
+            let owning = OwningCompileOptionsWrapper::new_for_fc(&fc, options.ptr);
+            let instantiate_options = (&owning).into();
+
+            // A script decoded from bytecode, then run.
+            let mut bytes = bytecode("globalThis.scriptRan = 1;", false);
+            let stencil = decode(cx, &mut bytes);
+            let script =
+                InstantiateGlobalStencil(cx, &instantiate_options, stencil, ptr::null_mut());
+            assert!(!script.is_null());
+            jsapi::StencilRelease(stencil);
+            rooted!(&in(cx) let script = script);
+            rooted!(&in(cx) let mut rval = UndefinedValue());
+            assert!(JS_ExecuteScript(cx, script.handle(), rval.handle_mut()));
+
+            // A module decoded from bytecode, then linked and evaluated.
+            let mut bytes = bytecode("globalThis.moduleRan = 1; export const decoded = 1;", true);
+            let stencil = decode(cx, &mut bytes);
+            let module =
+                InstantiateModuleStencil(cx, &instantiate_options, stencil, ptr::null_mut());
+            assert!(!module.is_null());
+            jsapi::StencilRelease(stencil);
+            rooted!(&in(cx) let module = module);
+            assert!(ModuleLink(cx, module.handle()));
+            rooted!(&in(cx) let mut promise = UndefinedValue());
+            assert!(ModuleEvaluate(cx, module.handle(), promise.handle_mut()));
+        }
+        check(
+            cx,
+            global,
+            "
+            assertEq(scripts.length, 2, 'the decoded script and the decoded module');
+            assertEq(scripts[0].isModule, false, 'the script');
+            assertEq(scripts[0].isFunction, false, 'the script is not a function');
+            assertEq(scripts[1].isModule, true, 'the module');
+            assertEq(scripts[1].isFunction, false, 'the code of the module is not a function');
+            assertEq(scripts[0].source.text, '', 'a decoded stencil has no source text');
+            assertEq(scripts[0].source.url, '', 'and no URL');
+            assertEq(frames.filter(([s]) => s === scripts[0]).map(([, type]) => type).join(), 'global', 'the frame of the script has its script');
+            const moduleFrames = frames.filter(([s]) => s === scripts[1]).map(([, type]) => type);
+            assertEq(moduleFrames.length > 0 && moduleFrames.every(type => type === 'module'), true, 'the frames of the module have its script');
+            dbg.onNewScript = undefined;
+            dbg.onEnterFrame = undefined;
+            const g = dbg.addDebuggee(debuggee);
+            assertEq(g.executeInGlobal('scriptRan').return, 1, 'the decoded script ran');
+            assertEq(g.executeInGlobal('moduleRan').return, 1, 'the decoded module ran');
+            ",
         );
     });
 }
