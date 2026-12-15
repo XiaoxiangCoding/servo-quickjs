@@ -40752,8 +40752,8 @@ static JSValue JS_ReadModuleRec(BCReaderState *s)
     return obj;
  fail:
     if (m) {
-        /* Servo: js_free_module_def() clears script_or_module->module; clear it before the
-           record is freed, so it cannot be seen with a dangling module */
+        /* Servo: js_free_module_def() clears the record's module, but it does not run for a
+           module the context's list of modules still holds, as this one: clear it here */
         if (s->script_or_module && s->script_or_module->module == m)
             s->script_or_module->module = NULL;
         JS_FreeValue(ctx, JS_MKPTR(JS_TAG_MODULE, m));
