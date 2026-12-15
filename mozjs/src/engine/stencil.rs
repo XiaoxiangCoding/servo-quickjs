@@ -739,8 +739,8 @@ unsafe fn instantiate_for_debuggers(cx: &Cx, stencil: &Stencil, flags: i32) -> *
             return ptr::null_mut();
         }
         // A decoded stencil has no source, so there is nothing to recompile; the debugger is
-        // still told about the script, with no source text and QuickJS's positions.
-        if super::new_script(cx, script, c"", &[], ptr::null(), 1) < 0 {
+        // still told about the script.
+        if super::new_decoded_script(cx, script) < 0 {
             super::reinterrupt(cx, cx.qctx());
         }
         return cx.adopt(script).asBits_ as usize as *mut root::JSScript;
@@ -795,10 +795,10 @@ unsafe fn instantiate_module_for_debuggers(
             return ptr::null_mut();
         }
         // A decoded stencil has no source, so there is nothing to recompile; the debugger is
-        // still told about the module, with no source text and QuickJS's positions.
+        // still told about the module.
         let code = q::JS_GetModuleScript(cx.qctx(), module.ptr() as *mut q::JSModuleDef);
         if code.tag() == q::JS_TAG_FUNCTION_BYTECODE {
-            if super::new_script(cx, code, c"", &[], ptr::null(), 1) < 0 {
+            if super::new_decoded_script(cx, code) < 0 {
                 super::reinterrupt(cx, cx.qctx());
             }
             q::JS_FreeValue(cx.qctx(), code);

@@ -764,18 +764,52 @@ fn decoded_stencils_are_reported_to_the_debugger() {
             assert!(ModuleLink(cx, module.handle()));
             rooted!(&in(cx) let mut promise = UndefinedValue());
             assert!(ModuleEvaluate(cx, module.handle(), promise.handle_mut()));
+
+            // A script whose bytecode starts at a later line, decoded, then run.
+            let mut bytes = bytecode("\n\n\n\nglobalThis.scriptRanLater = 1;", false);
+            let stencil = decode(cx, &mut bytes);
+            let script =
+                InstantiateGlobalStencil(cx, &instantiate_options, stencil, ptr::null_mut());
+            assert!(!script.is_null());
+            jsapi::StencilRelease(stencil);
+            rooted!(&in(cx) let script = script);
+            rooted!(&in(cx) let mut rval = UndefinedValue());
+            assert!(JS_ExecuteScript(cx, script.handle(), rval.handle_mut()));
+
+            // A script whose first statement is on its first line, decoded, then run.
+            let mut bytes = bytecode(
+                "globalThis.scriptRanFirst = 1;\nglobalThis.scriptRanSecond = 2;",
+                false,
+            );
+            let stencil = decode(cx, &mut bytes);
+            let script =
+                InstantiateGlobalStencil(cx, &instantiate_options, stencil, ptr::null_mut());
+            assert!(!script.is_null());
+            jsapi::StencilRelease(stencil);
+            rooted!(&in(cx) let script = script);
+            rooted!(&in(cx) let mut rval = UndefinedValue());
+            assert!(JS_ExecuteScript(cx, script.handle(), rval.handle_mut()));
         }
         check(
             cx,
             global,
             "
-            assertEq(scripts.length, 2, 'the decoded script and the decoded module');
+            assertEq(scripts.length, 4, 'the decoded scripts and the decoded module');
             assertEq(scripts[0].isModule, false, 'the script');
             assertEq(scripts[0].isFunction, false, 'the script is not a function');
             assertEq(scripts[1].isModule, true, 'the module');
             assertEq(scripts[1].isFunction, false, 'the code of the module is not a function');
             assertEq(scripts[0].source.text, '', 'a decoded stencil has no source text');
-            assertEq(scripts[0].source.url, '', 'and no URL');
+            assertEq(scripts[0].source.url, 'stencil.js', 'but the file name of its bytecode');
+            assertEq(scripts[0].source.startLine, 1, 'its bytecode starts at the first line');
+            assertEq(scripts[1].source.url, 'stencil.js', 'the module has the file name of its bytecode too');
+            assertEq(scripts[2].source.url, 'stencil.js', 'the script of a later line has its file name');
+            assertEq(scripts[2].source.startLine, 5, 'and starts at the first line its code is at');
+            assertEq(scripts[2].getPossibleBreakpoints()[0].lineNumber, 5, 'where its first position is');
+            assertEq(scripts[3].source.url, 'stencil.js', 'the script of two lines has its file name');
+            assertEq(scripts[3].source.startLine, 1, 'and starts at its first line, where its first statement is');
+            const lines = scripts[3].getPossibleBreakpoints().map(p => p.lineNumber);
+            assertEq(lines.includes(1) && lines.includes(2), true, 'and both its lines have positions');
             assertEq(frames.filter(([s]) => s === scripts[0]).map(([, type]) => type).join(), 'global', 'the frame of the script has its script');
             const moduleFrames = frames.filter(([s]) => s === scripts[1]).map(([, type]) => type);
             assertEq(moduleFrames.length > 0 && moduleFrames.every(type => type === 'module'), true, 'the frames of the module have its script');
@@ -784,6 +818,8 @@ fn decoded_stencils_are_reported_to_the_debugger() {
             const g = dbg.addDebuggee(debuggee);
             assertEq(g.executeInGlobal('scriptRan').return, 1, 'the decoded script ran');
             assertEq(g.executeInGlobal('moduleRan').return, 1, 'the decoded module ran');
+            assertEq(g.executeInGlobal('scriptRanLater').return, 1, 'the decoded script of a later line ran');
+            assertEq(g.executeInGlobal('scriptRanSecond').return, 2, 'the decoded script of two lines ran');
             ",
         );
     });

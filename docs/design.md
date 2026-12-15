@@ -175,9 +175,9 @@ The cost is memory: values stay alive until the end of the task. A build with `Q
   leave `stencilOut` null. Other input is not checked: QuickJS's bytecode reader verifies neither
   opcodes, operands nor jump targets, so damaged bytes or the bytecode of another build are not
   always rejected, and can crash the process or run differently. A decoded stencil has no source
-  text. With an active debugger it is read from bytecode and reported to the debugger with an
-  empty URL and source text, so it has QuickJS's positions rather than SpiderMonkey's source
-  positions and sourceURL.
+  text. With an active debugger it is read from bytecode and reported to the debugger under the
+  file name of its bytecode and as starting where its first instruction is, with no source text,
+  so it has QuickJS's positions rather than SpiderMonkey's source positions and sourceURL.
 - QuickJS compiles every function eagerly, so `StartCollectingDelazifications`,
   `StartCollectingDelazifications1`, `FinishCollectingDelazifications` and
   `FinishCollectingDelazifications1` only model SpiderMonkey's state machine. Start records the

@@ -815,6 +815,51 @@ pub(crate) unsafe fn new_script(
     })
 }
 
+/// Tells the debuggers about code that was decoded from bytecode, which has no source text, as
+/// `new_script` does, under the file name of its bytecode. It is reported as starting where its
+/// first instruction is: at the last position QuickJS reports at the start of the code. QuickJS
+/// gives top-level code the line 1, and the positions at the start of the code continue with the
+/// line of the first instruction when the source was compiled to start further down. The bytecode
+/// records no other line, so a source that begins with blank lines or comments makes the code
+/// start at its first line of code. The positions are QuickJS's, as statement positions are
+/// recorded only while a debugger is active.
+#[must_use]
+pub(crate) unsafe fn new_decoded_script(cx: &Cx, code: q::JSValue) -> c_int {
+    let mut info = q::JSScriptInfo::default();
+    q::JS_GetScriptInfo(code, &mut info);
+    let mut start_line = info.line_num;
+    unsafe extern "C" fn at_start(opaque: *mut c_void, pc: u32, line: c_int, _col: c_int) -> c_int {
+        let start_line = &mut *(opaque.cast::<c_int>());
+        if pc != 0 {
+            return 1;
+        }
+        *start_line = line;
+        0
+    }
+    q::JS_IterateScriptPositions(
+        code,
+        Some(at_start),
+        &mut start_line as *mut _ as *mut c_void,
+    );
+    let atom = q::JS_GetScriptFileName(cx.qctx(), code);
+    let name = if atom == 0 {
+        ptr::null()
+    } else {
+        q::JS_AtomToCString(cx.qctx(), atom)
+    };
+    let url = if name.is_null() {
+        c""
+    } else {
+        CStr::from_ptr(name)
+    };
+    let reported = new_script(cx, code, url, &[], ptr::null(), start_line.max(1) as u32);
+    if atom != 0 {
+        q::JS_FreeCString(cx.qctx(), name);
+        q::JS_FreeAtom(cx.qctx(), atom);
+    }
+    reported
+}
+
 /// Notifies every installed debugger emulation of a new global object, as `JS_FireOnNewGlobalObject`
 /// (and as `JS_NewGlobalObject`'s final act with `FireOnNewGlobalHook`). The emulation fires the
 /// `onNewGlobalObject` hook of every `Debugger`, whether or not it has a debuggee, with a
