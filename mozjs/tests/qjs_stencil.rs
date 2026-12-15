@@ -2,8 +2,8 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-//! QuickJS shim: compiling a script or a module to a stencil with a `JSContext`, and the error a
-//! failed compilation leaves in it.
+//! QuickJS shim: compiling a script or a module to a stencil with a `JSContext`, and the errors
+//! that the stencil APIs leave in it.
 
 use std::ptr::{self, NonNull};
 use std::sync::OnceLock;
@@ -15,13 +15,13 @@ use mozjs::jsval::{JSVal, UndefinedValue};
 use mozjs::rooted;
 use mozjs::rust::wrappers2::{
     CompileGlobalScriptToStencil, CompileGlobalScriptToStencil1, CompileModuleScriptToStencil,
-    CompileModuleScriptToStencil1, JS_ClearPendingException, JS_GetPendingException,
-    JS_NewGlobalObject, JS_SetProperty,
+    CompileModuleScriptToStencil1, FinishCollectingDelazifications, InstantiateGlobalStencil,
+    JS_ClearPendingException, JS_GetPendingException, JS_NewGlobalObject, JS_SetProperty,
 };
 use mozjs::rust::{
     evaluate_script, transform_str_to_source_text, transform_u16_to_source_text,
     CompileOptionsWrapper, HandleObject as SafeHandleObject, JSEngine, JSEngineHandle,
-    RealmOptions, Runtime, SIMPLE_GLOBAL_CLASS,
+    OwningCompileOptionsWrapper, RealmOptions, Runtime, SIMPLE_GLOBAL_CLASS,
 };
 
 fn engine() -> JSEngineHandle {
@@ -155,5 +155,53 @@ fn a_failed_compilation_with_a_context_reports_where_the_error_is() {
         .mRawPtr;
         assert!(!stencil.is_null(), "`export` in a module");
         jsapi::StencilRelease(stencil);
+    });
+}
+
+/// `FinishCollectingDelazifications` without a `Start` throws an `Error`. Its `message` is not
+/// enumerable, as it is not on the errors QuickJS and SpiderMonkey throw (`Object.keys(e)` is
+/// `[]`).
+#[test]
+fn finishing_a_collection_that_was_not_started_throws_an_error() {
+    with_global(|cx, global| unsafe {
+        let options = CompileOptionsWrapper::new(cx, c"file.js".to_owned(), 1);
+        let stencil =
+            CompileGlobalScriptToStencil(cx, options.ptr, &mut transform_str_to_source_text("1"))
+                .mRawPtr;
+        assert!(!stencil.is_null());
+        let fc = mozjs::offthread::FrontendContext::new();
+        let owning = OwningCompileOptionsWrapper::new_for_fc(&fc, options.ptr);
+        let instantiate_options = (&owning).into();
+        let script = InstantiateGlobalStencil(cx, &instantiate_options, stencil, ptr::null_mut());
+        assert!(!script.is_null());
+        jsapi::StencilRelease(stencil);
+        rooted!(&in(cx) let script = script);
+
+        let mut finished: *mut jsapi::Stencil = ptr::null_mut();
+        assert!(!FinishCollectingDelazifications(
+            cx,
+            script.handle(),
+            &mut finished
+        ));
+        assert!(finished.is_null());
+
+        rooted!(&in(cx) let mut exception = UndefinedValue());
+        assert!(JS_GetPendingException(cx, exception.handle_mut()));
+        JS_ClearPendingException(cx);
+        assert!(JS_SetProperty(
+            cx,
+            global,
+            c"error".as_ptr(),
+            exception.handle()
+        ));
+        let described = eval(
+            cx,
+            global,
+            "error.name + '|' + error.message + '|' + Object.keys(error).join()",
+        );
+        assert_eq!(
+            jsstr_to_string(cx, NonNull::new(described.to_string()).unwrap()),
+            "Error|Not collecting delazifications|"
+        );
     });
 }

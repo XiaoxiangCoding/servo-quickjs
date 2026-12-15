@@ -72,11 +72,12 @@ pub(crate) unsafe fn throw_error(
                 return;
             }
             let message = q::JS_NewString(qctx, message.as_ptr());
-            if q::JS_IsException(message) != 0 {
-                q::JS_FreeValue(qctx, error);
-                return;
-            }
-            if q::JS_SetPropertyStr(qctx, error, c"message".as_ptr(), message) < 0 {
+            // Not enumerable, as the `message` of the errors QuickJS throws is.
+            let flags = (q::JS_PROP_WRITABLE | q::JS_PROP_CONFIGURABLE) as i32;
+            if q::JS_IsException(message) != 0
+                || q::JS_DefinePropertyValueStr(qctx, error, c"message".as_ptr(), message, flags)
+                    < 0
+            {
                 q::JS_FreeValue(qctx, error);
                 return;
             }
